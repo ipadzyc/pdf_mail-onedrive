@@ -175,7 +175,7 @@ jobs:
             exit 0
           fi
 
-          rclone sync /tmp/onedrive-sync OneDrive:TelegramPDFs --verbose
+          rclone sync /tmp/onedrive-sync OneDrive:TelegramPDFs --size-only --verbose
 
       - name: Finalize scan state
         if: always() && steps.scan.outcome == 'success'
