@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from pyrogram import Client
+from pyrogram.errors import FloodWait
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -84,26 +85,55 @@ def match_info(pattern: re.Pattern[str], message: Any, location: str) -> dict[st
     }
 
 
-async def get_replies(client: Client, chat_id: str, message_id: int, limit: int) -> list[Any]:
+async def get_replies(client: Client, chat_id: str, message_id: int, limit: int) -> list[Any] | None:
     if limit <= 0 or not hasattr(client, "get_discussion_replies"):
         return []
-    replies = []
-    try:
-        async for reply in client.get_discussion_replies(chat_id, message_id, limit=limit):
-            replies.append(reply)
-    except TypeError:
-        count = 0
+
+    max_attempts = 5
+    for attempt in range(1, max_attempts + 1):
+        replies: list[Any] = []
         try:
-            async for reply in client.get_discussion_replies(chat_id, message_id):
+            count = 0
+            async for reply in client.get_discussion_replies(chat_id, message_id, limit=limit):
                 replies.append(reply)
                 count += 1
                 if count >= limit:
                     break
+            return replies
+        except TypeError:
+            # 兼容不支持 limit 参数的旧 Pyrogram
+            replies = []
+            try:
+                count = 0
+                async for reply in client.get_discussion_replies(chat_id, message_id):
+                    replies.append(reply)
+                    count += 1
+                    if count >= limit:
+                        break
+                return replies
+            except FloodWait as exc:
+                wait_seconds = int(getattr(exc, "value", 60))
+                print(
+                    f"warning: FloodWait {wait_seconds}s while reading replies for message "
+                    f"{message_id} (attempt {attempt}/{max_attempts}), sleeping..."
+                )
+                await asyncio.sleep(wait_seconds + 5)
+            except Exception as exc:
+                print(f"warning: could not read replies for message {message_id}: {type(exc).__name__}")
+                return None
+        except FloodWait as exc:
+            wait_seconds = int(getattr(exc, "value", 60))
+            print(
+                f"warning: FloodWait {wait_seconds}s while reading replies for message "
+                f"{message_id} (attempt {attempt}/{max_attempts}), sleeping..."
+            )
+            await asyncio.sleep(wait_seconds + 5)
         except Exception as exc:
             print(f"warning: could not read replies for message {message_id}: {type(exc).__name__}")
-    except Exception as exc:
-        print(f"warning: could not read replies for message {message_id}: {type(exc).__name__}")
-    return replies
+            return None
+
+    print(f"warning: failed to read replies for message {message_id} after {max_attempts} attempts")
+    return None
 
 
 async def download_pdf(client: Client, message: Any, chat_id: str, download_dir: Path) -> str:
@@ -229,9 +259,19 @@ async def scan_source(
     recent_ids = {msg.id for msg in history[-lookback_messages:]} if lookback_messages > 0 else set()
     candidates = [msg for msg in history if msg.id > scan_from_message_id or msg.id in recent_ids]
 
+    first_failed_message_id: int | None = None
     for message in candidates:
+        replies = await get_replies(client, chat_id, message.id, reply_limit)
+        if replies is None:
+            first_failed_message_id = message.id
+            print(
+                f"warning: replies for message {message.id} could not be read; "
+                "will not advance last_message_id"
+            )
+            break
+
         thread_messages = [message]
-        thread_messages.extend(await get_replies(client, chat_id, message.id, reply_limit))
+        thread_messages.extend(replies)
 
         pdf_messages = []
         source_matches: list[tuple[dict[str, str], list[dict[str, Any]]]] = []
@@ -282,7 +322,15 @@ async def scan_source(
                 processed.append(key)
                 processed_set.add(key)
 
-    chat_state["last_message_id"] = max_seen
+        if first_failed_message_id is not None:
+        # 评论没读成功，不推进扫描边界，下次继续重试这条及之后消息
+        chat_state["last_message_id"] = scan_from_message_id
+        print(
+            f"{chat_id}: kept last_message_id={scan_from_message_id} "
+            f"because replies failed at message {first_failed_message_id}"
+        )
+    else:
+        chat_state["last_message_id"] = max_seen
     chat_state["processed"] = processed[-max_processed:]
     print(f"{chat_id}: found {len(items)} pending PDF file(s)")
     return items
@@ -328,6 +376,7 @@ async def scan() -> None:
         "api_id": api_id,
         "api_hash": api_hash,
         "workdir": str(session_dir),
+        "sleep_threshold": 600,
     }
     session_string = env("TELEGRAM_SESSION_STRING")
     bot_token = env("TELEGRAM_BOT_TOKEN")
