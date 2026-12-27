@@ -322,7 +322,7 @@ async def scan_source(
                 processed.append(key)
                 processed_set.add(key)
 
-        if first_failed_message_id is not None:
+    if first_failed_message_id is not None:
         # 评论没读成功，不推进扫描边界，下次继续重试这条及之后消息
         chat_state["last_message_id"] = scan_from_message_id
         print(
@@ -331,6 +331,7 @@ async def scan_source(
         )
     else:
         chat_state["last_message_id"] = max_seen
+
     chat_state["processed"] = processed[-max_processed:]
     print(f"{chat_id}: found {len(items)} pending PDF file(s)")
     return items
