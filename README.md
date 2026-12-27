@@ -13,6 +13,16 @@
 4. `Persist scan state` 前增加 `mkdir -p state`，避免删除状态目录后复制失败。
 5. 邮件 SMTP 使用 iCloud 配置示例：
    `SMTP_SERVER=smtp.mail.me.com`、`SMTP_PORT=587`、`SMTP_SECURE=false`、`SMTP_STARTTLS=true`。
+6. **修复 Telegram 评论区限流（FloodWait）导致漏扫与状态误推进**
+   - 修改 `scripts/scan_telegram_pdfs.py`。
+   - Pyrogram 客户端增加 `sleep_threshold=600`，让较短时间的 `FloodWait` 自动等待后继续。
+   - 重写 `get_replies()`：捕获 `FloodWait` 后按 Telegram 返回的等待秒数休眠并重试（最多 5 次）；其他异常或重试耗尽时返回 `None`，表示评论区读取失败。
+   - 修改 `scan_source()`：只要某条消息的评论区读取失败，本轮立即停止继续扫描后续消息，并且**不推进 `last_message_id`**，继续保持为本次扫描起点。
+   - 解决现象：PDF 发在评论区时，遇到限流被静默跳过，但状态仍推进到最新消息，导致以后每次运行都漏掉该期（例如财新周刊第50期）。
+7. **OneDrive 同步增加 `--size-only`，避免每天重复上传已有 PDF**
+   - 修改 `.github/workflows/pdf-mail.yml` 中 OneDrive 同步命令为：
+     ```bash
+     rclone sync /tmp/onedrive-sync OneDrive:TelegramPDFs --size-only --verbose
 
 ### 使用到的 Secrets / Variables
 
